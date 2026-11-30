@@ -128,6 +128,7 @@ const BID_FIXES = {
   'ebn-885138': { name:'University of Texas - Dallas: Construction Manager at Risk firm for the Waterview Academic and Administration Center / Engineering and Computer Science North Projects (UTD20260811-TB)',
     agency:'University of Texas - Dallas', city:'Richardson, TX', due:'2026-10-16', solicitationNo:'UTD20260811-TB',
     scope:'Construction Manager at Risk firm, Waterview Academic and Administration Center / Engineering and Computer Science North Projects. Contact: Purchasing Department 972-883-2111.' },
+  'ebn-877399': { name:'Texas A&M University System: RFQ Architect/Engineer (A/E) Firm for the Agricultural Sciences Building (04-3425)', agency:'Texas A&M University System Office of Facilities Planning & Construction', city:'College Station, TX', due:'2026-07-21', solicitationNo:'04-3425' },
   'ebn-894114': { create:true, name:'City of Georgetown: West St & Hart St Wastewater Improvements (202705)',
     agency:'City of Georgetown', city:'Georgetown, TX', due:'2026-12-17', posted:'2026-11-29', solicitationNo:'202705',
     scope:'Water, wastewater treatment construction/rehab. West St & Hart St Wastewater Improvements. Contact: Mrs. Vickie Graff, 512-930-3648.',
@@ -180,7 +181,7 @@ app.get('/status', async (req,res) => {
       const o = out.bySource[src] || (out.bySource[src] = {open:0, expiredOrDeleted:0, hiddenDuplicates:0});
       if(!keepIds.has(row.id)){ o.hiddenDuplicates++; continue; }
       const due = parseDueServer(d.due);
-      const expired = !(d.userState==='selected' || d.source==='TWDB' || d.status==='prebid') && ((due && due.getTime() < now) || noDueStale(d));
+      const expired = !(d.userState==='selected' || d.source==='TWDB' || d.status==='prebid') && ((due && due.getTime() < now) || noDueStale(d, row.id));
       if(expired || d.userState==='deleted') o.expiredOrDeleted++; else { o.open++; if(!due && d.source!=='TWDB' && d.status!=='prebid') o.openWithoutDueDate = (o.openWithoutDueDate||0)+1; }
     }
     out.openBids = Object.values(out.bySource).reduce((a,o)=>a+o.open,0);
@@ -251,7 +252,7 @@ app.get('/api/bids', async (req,res) => {
       if(d.userState === 'selected' || d.source === 'TWDB' || d.status === 'prebid') return d;
       const due = parseDueServer(d.due);
       if(due && due.getTime() < now && d.userState !== 'deleted') return {...d, userState:'deleted'};
-      if(noDueStale(d) && d.userState !== 'deleted') return {...d, userState:'deleted', expiredReason:'No due date and saved more than 45 days ago'};
+      if(noDueStale(d, row.id) && d.userState !== 'deleted') return {...d, userState:'deleted', expiredReason:'No due date and posted more than 45-60 days ago'};
       return d;
     });
     res.json({bids});
@@ -677,10 +678,23 @@ function parseDueServer(due){
 // EnviroBidNet bids saved WITHOUT a due date can never expire by date. EnviroBidNet bids are short-lived
 // (an expired bid disappears 45 days after its date), so one with no due date that we saved more than
 // 45 days ago is treated as expired. A due date, once filled in, always wins.
-function noDueStale(d){
+// EnviroBidNet bid numbers rise with posting date (about 105 per day). Anchors are real bids read from the
+// EnviroBidNet pages: [bid number, plans-available date]. Used to estimate when a bid was posted.
+const EBN_ANCHORS = [[877399,'2026-06-25'],[885138,'2026-09-08'],[894114,'2026-11-29']];
+function ebnEstimatedPosted(num){
+  const pts = EBN_ANCHORS.map(([n,dt])=>[n, Date.parse(dt+'T00:00:00Z')]);
+  let a = pts[0], b = pts[1];
+  if(num > pts[1][0]){ a = pts[1]; b = pts[2]; }
+  const per = (b[1]-a[1])/(b[0]-a[0]);
+  return a[1] + (num - a[0]) * per;
+}
+function noDueStale(d, id){
   if(d.source !== 'EnviroBidNet' || d.userState === 'selected' || parseDueServer(d.due)) return false;
   const ref = Date.parse(d.posted || d.scrapedAt || '');
-  return !isNaN(ref) && (Date.now() - ref) > 45*86400000;
+  if(!isNaN(ref) && (Date.now() - ref) > 45*86400000) return true;
+  const m = /^ebn-(\d{6})$/.exec(String(id||d.id||''));
+  if(m && (Date.now() - ebnEstimatedPosted(parseInt(m[1],10))) > 60*86400000) return true;
+  return false;
 }
 async function purgeDeleted(dryRun){
   const now = Date.now();
