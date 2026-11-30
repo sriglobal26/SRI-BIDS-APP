@@ -173,7 +173,7 @@ app.get('/status', async (req,res) => {
       const o = out.bySource[src] || (out.bySource[src] = {open:0, expiredOrDeleted:0, hiddenDuplicates:0});
       if(!keepIds.has(row.id)){ o.hiddenDuplicates++; continue; }
       const due = parseDueServer(d.due);
-      const expired = !(d.userState==='selected' || d.source==='TWDB' || d.status==='prebid') && due && due.getTime() < now;
+      const expired = !(d.userState==='selected' || d.source==='TWDB' || d.status==='prebid') && ((due && due.getTime() < now) || noDueStale(d));
       if(expired || d.userState==='deleted') o.expiredOrDeleted++; else o.open++;
     }
     out.openBids = Object.values(out.bySource).reduce((a,o)=>a+o.open,0);
@@ -244,6 +244,7 @@ app.get('/api/bids', async (req,res) => {
       if(d.userState === 'selected' || d.source === 'TWDB' || d.status === 'prebid') return d;
       const due = parseDueServer(d.due);
       if(due && due.getTime() < now && d.userState !== 'deleted') return {...d, userState:'deleted'};
+      if(noDueStale(d) && d.userState !== 'deleted') return {...d, userState:'deleted', expiredReason:'No due date and saved more than 45 days ago'};
       return d;
     });
     res.json({bids});
@@ -619,6 +620,14 @@ function parseDueServer(due){
     if(!isNaN(dt)){ dt.setHours(23,59,59,0); return dt; }
   }
   return null;
+}
+// EnviroBidNet bids saved WITHOUT a due date can never expire by date. EnviroBidNet bids are short-lived
+// (an expired bid disappears 45 days after its date), so one with no due date that we saved more than
+// 45 days ago is treated as expired. A due date, once filled in, always wins.
+function noDueStale(d){
+  if(d.source !== 'EnviroBidNet' || d.userState === 'selected' || parseDueServer(d.due)) return false;
+  const ref = Date.parse(d.posted || d.scrapedAt || '');
+  return !isNaN(ref) && (Date.now() - ref) > 45*86400000;
 }
 async function purgeDeleted(dryRun){
   const now = Date.now();
