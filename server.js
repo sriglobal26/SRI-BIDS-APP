@@ -174,7 +174,7 @@ app.get('/status', async (req,res) => {
       if(!keepIds.has(row.id)){ o.hiddenDuplicates++; continue; }
       const due = parseDueServer(d.due);
       const expired = !(d.userState==='selected' || d.source==='TWDB' || d.status==='prebid') && ((due && due.getTime() < now) || noDueStale(d));
-      if(expired || d.userState==='deleted') o.expiredOrDeleted++; else o.open++;
+      if(expired || d.userState==='deleted') o.expiredOrDeleted++; else { o.open++; if(!due && d.source!=='TWDB' && d.status!=='prebid') o.openWithoutDueDate = (o.openWithoutDueDate||0)+1; }
     }
     out.openBids = Object.values(out.bySource).reduce((a,o)=>a+o.open,0);
     out.note = out.openBids===0 ? 'Database is connected but every bid is expired or deleted. New bids arrive via Make.com (FedBids, EnviroBidNet) or the +Add Bid button.' : 'Database is connected and has open bids. TWDB bids only show after clicking the TWDB button.';
