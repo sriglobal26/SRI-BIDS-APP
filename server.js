@@ -272,8 +272,8 @@ app.post('/api/bids/:id/state', async (req,res) => {
     if(!r.rows.length) return res.status(404).json({error:'not found'});
     const bid = r.rows[0].data;
     bid.userState = req.body.state;
-    if(req.body.state === 'deleted') bid.deletedAt = new Date().toISOString();
-    else delete bid.deletedAt;
+    if(req.body.state === 'deleted') { bid.deletedAt = new Date().toISOString(); delete bid.keepActive; }
+    else { delete bid.deletedAt; if(req.body.state === 'active') bid.keepActive = true; }
     await pool.query('UPDATE bids SET data=$1 WHERE id=$2',[JSON.stringify(bid),req.params.id]);
     res.json({success:true});
   } catch(e) { res.status(500).json({error:e.message}); }
@@ -290,8 +290,8 @@ app.patch('/api/bids/:id', async (req,res) => {
     const b = req.body || {};
     if(typeof b.userState === 'string' && ['active','selected','deleted'].includes(b.userState)){
       bid.userState = b.userState;
-      if(b.userState === 'deleted') bid.deletedAt = new Date().toISOString();
-      else delete bid.deletedAt;
+      if(b.userState === 'deleted') { bid.deletedAt = new Date().toISOString(); delete bid.keepActive; }
+      else { delete bid.deletedAt; if(b.userState === 'active') bid.keepActive = true; }
     }
     if(typeof b.url === 'string') bid.url = b.url;
     await pool.query('UPDATE bids SET data=$1 WHERE id=$2',[JSON.stringify(bid),req.params.id]);
@@ -689,7 +689,7 @@ function ebnEstimatedPosted(num){
   return a[1] + (num - a[0]) * per;
 }
 function noDueStale(d, id){
-  if(d.source !== 'EnviroBidNet' || d.userState === 'selected' || parseDueServer(d.due)) return false;
+  if(d.source !== 'EnviroBidNet' || d.userState === 'selected' || d.keepActive || parseDueServer(d.due)) return false;
   const ref = Date.parse(d.posted || d.scrapedAt || '');
   if(!isNaN(ref) && (Date.now() - ref) > 45*86400000) return true;
   const m = /^ebn-(\d{6})$/.exec(String(id||d.id||''));
