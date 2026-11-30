@@ -122,6 +122,23 @@ async function seedMissing() {
   if(added) console.log('[DB] Added', added, 'new seed bids');
 }
 
+// Known-correct details read from the real EnviroBidNet page (from the bid page itself).
+// Applied at every start: fills in a bid's name/due date when the saved copy is missing them or has a web address as its name.
+const BID_FIXES = {
+  'ebn-885138': { name:'University of Texas - Dallas: Construction Manager at Risk firm for the Waterview Academic and Administration Center / Engineering and Computer Science North Projects (UTD20260811-TB)',
+    agency:'University of Texas - Dallas', city:'Richardson, TX', due:'2026-10-16', solicitationNo:'UTD20260811-TB',
+    scope:'Construction Manager at Risk firm, Waterview Academic and Administration Center / Engineering and Computer Science North Projects. Contact: Purchasing Department 972-883-2111.' }
+};
+async function applyBidFixes() {
+  for(const [id, fix] of Object.entries(BID_FIXES)) {
+    const r = await pool.query('SELECT data FROM bids WHERE id=$1',[id]);
+    if(!r.rows.length) continue;
+    const d = r.rows[0].data || {};
+    const urlName = /^\s*(https?:\/\/|www\.)/i.test(String(d.name||''));
+    if(!d.due || urlName) await saveBid({...d, ...fix});
+  }
+}
+
 async function initDB() {
   await pool.query(`CREATE TABLE IF NOT EXISTS bids(
     id TEXT PRIMARY KEY, data JSONB NOT NULL,
@@ -134,6 +151,7 @@ async function initDB() {
   } else {
     console.log('[DB] Ready. Bids:', cnt.rows[0].count);
     await seedMissing();
+    await applyBidFixes();
   }
 }
 
@@ -647,15 +665,24 @@ app.get('/api/purge-deleted', async (req,res) => {
 process.on('uncaughtException', e => console.error('[Crash]',e.message));
 process.on('unhandledRejection', e => console.error('[Reject]',String(e)));
 
+// Same as the Make.com EnviroBidNet ingest, for an email read from the mailbox.
+async function ebnIngestEmail(input){
+  const combined = [input.subject, input.body, input.html].filter(x=>typeof x==='string'&&x).join('\n');
+  const ids = [...new Set([...combined.matchAll(/subscriber_view_bid\/([0-9]{5,15})/gi)].map(m=>m[1]))];
+  let changed = 0;
+  for(const bidNum of ids){ const r = await ebnUpsert(combined, bidNum); if(r.created || r.updated) changed++; }
+  return {changed, bids: ids.length};
+}
+
 const mailpoll = require('./mailpoll');
 // Check the mailbox now (needs IMAP_* variables). Open /api/mail-poll to run it and see the result.
 app.get('/api/mail-poll', async (req,res) => {
-  try { res.json(await mailpoll.pollOnce(fedbidsIngestOne)); } catch(e) { res.status(500).json({error:e.message}); }
+  try { res.json(await mailpoll.pollOnce(fedbidsIngestOne, ebnIngestEmail)); } catch(e) { res.status(500).json({error:e.message}); }
 });
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log('[SRI Bids] Running on port', PORT);
-  mailpoll.start(fedbidsIngestOne);
+  mailpoll.start(fedbidsIngestOne, ebnIngestEmail);
   setTimeout(() => initDBWithRetry(1), 2000);
   const runPurge = async () => {
     try {
