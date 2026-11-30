@@ -415,6 +415,47 @@ app.get('/api/fix-ebn', async (req,res) => {
   } catch(e) { res.status(500).json({error:e.message}); }
 });
 
+// Pasted text copied from an EnviroBidNet bid PAGE ("Bid ID: 885138 ... Bid Expiration: 2026-10-16") or from a
+// bid LIST: finds each bid number and the expiration date that follows it. Fills in missing due dates.
+function ebnParsePageText(text){
+  const t = String(text||'').replace(/<[^>]+>/g,' ').replace(/&nbsp;/gi,' ').replace(/\s+/g,' ');
+  const idRx = /\b(8[5-9]\d{4})\b/g;
+  const marks = [...t.matchAll(idRx)].map(m=>({num:m[1], at:m.index, end:m.index+m[1].length}));
+  const out = [];
+  for(let i=0;i<marks.length;i++){
+    const seg = t.slice(marks[i].end, i+1<marks.length ? marks[i+1].at : marks[i].end+1500).slice(0,1500);
+    const lab = seg.match(/Expir\w*\W{0,20}(20[2-9]\d)-(\d{2})-(\d{2})/i);
+    const any = lab || seg.match(/(20[2-9]\d)-(\d{2})-(\d{2})/);
+    if(!any) continue;
+    const due = any[1]+'-'+any[2]+'-'+any[3];
+    const desc = seg.match(/Bid Description\W{0,5}(.{10,300}?)(?:Agency|Address|City|Plans|Bid Expiration|$)/i);
+    const name = ebnCleanName(desc ? desc[1] : seg.slice(0, any.index), 'EBN Bid '+marks[i].num);
+    if(!out.find(o=>o.num===marks[i].num)) out.push({num:marks[i].num, due, name});
+  }
+  return out;
+}
+async function ebnApplyPageText(text){
+  const rows = ebnParsePageText(text);
+  const results = [];
+  for(const r of rows){
+    const id = 'ebn-'+r.num;
+    const ex = await pool.query('SELECT data FROM bids WHERE id=$1',[id]);
+    if(ex.rows.length){
+      const d = ex.rows[0].data || {};
+      if(!d.due || /^\s*(https?:\/\/|www\.)/i.test(String(d.name||''))){
+        d.due = d.due || r.due;
+        if(/^\s*(https?:\/\/|www\.)/i.test(String(d.name||'')) || /^EBN Bid /i.test(String(d.name||''))) { d.name = r.name; d.scope = r.name; }
+        await saveBid(d); results.push({id, updated:true, due:d.due});
+      } else results.push({id, skipped:true, reason:'Already has a due date'});
+    } else if(!ebnExpired(r.due)) {
+      await saveBid({id,name:r.name.slice(0,200),agency:'EnviroBidNet',city:'Texas',posted:new Date().toISOString().split('T')[0],due:r.due,scope:r.name.slice(0,400),
+        url:'https://envirobidnet.com/subscriber_view_bid/'+r.num,source:'EnviroBidNet',value:'TBD',status:'active',region:'statewide',userState:'active',scrapedAt:new Date().toISOString()});
+      results.push({id, created:true, due:r.due});
+    } else results.push({id, skipped:true, reason:'Expired'});
+  }
+  return results;
+}
+
 // Adds a bid, or - if it is already saved WITHOUT a due date - fills in its due date and name.
 async function ebnUpsert(text, bidNum){
   const id = 'ebn-'+bidNum;
@@ -551,6 +592,11 @@ app.post('/api/email-bids', async (req,res) => {
       const subject = (typeof b.subject==='string' && !/^EnviroBidNet/i.test(b.subject) && b.subject) || lines.find(l=>!/^(from|to|sent|date|cc)\s*:/i.test(l)) || 'FedBid';
       const r = await fedbidsIngestOne({subject, body:text});
       return res.json({success:true, created:r.skipped?0:1, skipped:r.skipped?1:0, results:[r]});
+    }
+    if(!matches.length){
+      // No links: maybe text copied from an EnviroBidNet bid page or bid list
+      const rs = await ebnApplyPageText(text);
+      if(rs.length) return res.json({success:true, created:rs.filter(x=>x.created||x.updated).length, skipped:rs.filter(x=>x.skipped).length, results:rs});
     }
     const seen = new Set();
     let created = 0, skipped = 0;
