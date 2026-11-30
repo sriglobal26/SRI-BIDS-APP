@@ -127,12 +127,19 @@ async function seedMissing() {
 const BID_FIXES = {
   'ebn-885138': { name:'University of Texas - Dallas: Construction Manager at Risk firm for the Waterview Academic and Administration Center / Engineering and Computer Science North Projects (UTD20260811-TB)',
     agency:'University of Texas - Dallas', city:'Richardson, TX', due:'2026-10-16', solicitationNo:'UTD20260811-TB',
-    scope:'Construction Manager at Risk firm, Waterview Academic and Administration Center / Engineering and Computer Science North Projects. Contact: Purchasing Department 972-883-2111.' }
+    scope:'Construction Manager at Risk firm, Waterview Academic and Administration Center / Engineering and Computer Science North Projects. Contact: Purchasing Department 972-883-2111.' },
+  'ebn-894114': { create:true, name:'City of Georgetown: West St & Hart St Wastewater Improvements (202705)',
+    agency:'City of Georgetown', city:'Georgetown, TX', due:'2026-12-17', posted:'2026-11-29', solicitationNo:'202705',
+    scope:'Water, wastewater treatment construction/rehab. West St & Hart St Wastewater Improvements. Contact: Mrs. Vickie Graff, 512-930-3648.',
+    url:'https://envirobidnet.com/subscriber_view_bid/894114', source:'EnviroBidNet', value:'TBD', status:'active', region:'statewide', userState:'active' }
 };
 async function applyBidFixes() {
   for(const [id, fix] of Object.entries(BID_FIXES)) {
     const r = await pool.query('SELECT data FROM bids WHERE id=$1',[id]);
-    if(!r.rows.length) continue;
+    if(!r.rows.length){
+      if(fix.create && !ebnExpired(fix.due)){ const {create, ...rest} = fix; await saveBid({id, ...rest, scrapedAt:new Date().toISOString()}); }
+      continue;
+    }
     const d = r.rows[0].data || {};
     const urlName = /^\s*(https?:\/\/|www\.)/i.test(String(d.name||''));
     if(!d.due || urlName) await saveBid({...d, ...fix});
